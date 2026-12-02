@@ -164,7 +164,7 @@ load_or_fetch_issues <- function(orgrepo, token = NULL, force_refresh = FALSE, i
   cached_df <- if (fs::file_exists(cache_path)) readRDS(cache_path) else NULL
   usable <- !is.null(cached_df) && cache_is_current(cached_df)
   if (!is.null(cached_df) && !usable) {
-    cli_alert_warning("{cache_path} predates the PR and close-reason columns, fetching everything again")
+    cli_alert_warning("{cache_path} lacks columns this version needs, fetching everything again")
   }
 
   if (usable && !force_refresh && !incremental) {
