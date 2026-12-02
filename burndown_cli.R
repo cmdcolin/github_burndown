@@ -1,6 +1,7 @@
 #!/usr/bin/env Rscript
 
 source("burndown_utils.R")
+source("git_lifetimes.R")
 
 print_summary <- function(df) {
   cli_h1("Issue Summary")
@@ -35,8 +36,11 @@ parse_named_arg <- function(args, prefix, default) {
 }
 
 parse_args <- function(args) {
+  positional <- args[!str_starts(args, "--")]
   list(
-    orgrepo = args[1],
+    orgrepo = if (length(positional) > 0) positional[1] else NULL,
+    git_repo = parse_named_arg(args, "git-repo", NULL),
+    git_dir = parse_named_arg(args, "git-dir", "."),
     force_refresh = "--refresh" %in% args,
     incremental = "--update" %in% args,
     no_plots = "--no-plots" %in% args,
@@ -49,9 +53,10 @@ parse_args <- function(args) {
 
 print_usage <- function() {
   cli_h1("GitHub Issue Burndown CLI")
-  cli_text("Usage: {.file Rscript burndown_cli.R} {.arg <org/repo>} [options]")
+  cli_text("Usage: {.file Rscript burndown_cli.R} [{.arg <org/repo>}] [options]")
   cli_text("")
   cli_text("Example: {.code Rscript burndown_cli.R GMOD/bam-js}")
+  cli_text("Example: {.code Rscript burndown_cli.R --git-repo=~/src/jbrowse-components --git-dir=agent-docs}")
   cli_h2("Options")
   cli_bullets(c(
     "*" = "{.arg --refresh}: Force full refresh of cached data",
@@ -60,20 +65,13 @@ print_usage <- function() {
     "*" = "{.arg --no-plots}: Skip generating plots, just show summary",
     "*" = "{.arg --viridis}: Use colorblind-friendly viridis palette",
     "*" = "{.arg --width=N}: Plot width in inches (default: 8)",
-    "*" = "{.arg --height=N}: Plot height in inches (default: 4)"
+    "*" = "{.arg --height=N}: Plot height in inches (default: 4)",
+    "*" = "{.arg --git-repo=PATH}: Also plot file lifetimes from a local git checkout",
+    "*" = "{.arg --git-dir=DIR}: Folder within --git-repo to follow (default: the whole repo)"
   ))
 }
 
-main <- function() {
-  args <- commandArgs(trailingOnly = TRUE)
-
-  if (length(args) < 1) {
-    print_usage()
-    quit(status = 1)
-  }
-
-  opts <- parse_args(args)
-
+run_issue_plots <- function(opts) {
   token <- Sys.getenv("GITHUB_TOKEN")
   if (token == "") {
     token <- NULL
@@ -91,7 +89,33 @@ main <- function() {
                        use_viridis = opts$use_viridis,
                        width = opts$width,
                        height = opts$height)
-    cli_alert_success("Plots saved to {opts$output_dir}/")
+  }
+}
+
+run_git_plots <- function(opts) {
+  cli_h1("File lifetimes in {opts$git_repo}/{opts$git_dir}")
+  generate_git_plots(opts$git_repo, opts$git_dir, opts$output_dir,
+                     use_viridis = opts$use_viridis,
+                     width = opts$width,
+                     height = opts$height)
+}
+
+main <- function() {
+  opts <- parse_args(commandArgs(trailingOnly = TRUE))
+
+  if (is.null(opts$orgrepo) && is.null(opts$git_repo)) {
+    print_usage()
+    quit(status = 1)
+  } else {
+    if (!is.null(opts$orgrepo)) {
+      run_issue_plots(opts)
+    }
+    if (!is.null(opts$git_repo) && !opts$no_plots) {
+      run_git_plots(opts)
+    }
+    if (!opts$no_plots) {
+      cli_alert_success("Plots saved to {opts$output_dir}/")
+    }
   }
 }
 

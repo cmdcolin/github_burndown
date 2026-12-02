@@ -49,6 +49,10 @@ ui <- fluidPage(
         make_plot_tab("completion_histogram", note = NULL),
         make_plot_tab("open_issues", note = NULL),
         make_plot_tab("closed_per_day", note = NULL),
+        make_plot_tab("close_reason", note = NULL),
+        make_plot_tab("open_by_age", note = NULL),
+        make_plot_tab("opened_vs_closed", note = NULL),
+        make_plot_tab("survival", note = NULL),
         tabPanel("Longest open issues", dataTableOutput("table"))
       )
     )

@@ -57,8 +57,17 @@ empty_issues_tibble <- function() {
     start_date = as.Date(character()),
     end_date = as.Date(character()),
     months = numeric(),
-    issue_number = integer()
+    issue_number = integer(),
+    is_pr = logical(),
+    merged = logical(),
+    state_reason = character()
   )
+}
+
+ISSUE_COLUMNS <- names(empty_issues_tibble())
+
+cache_is_current <- function(df) {
+  all(ISSUE_COLUMNS %in% names(df))
 }
 
 wait_for_rate_limit <- function(token = NULL) {
@@ -97,9 +106,9 @@ fetch_all_issues <- function(orgrepo, token = NULL, since = NULL) {
       glue("GET /repos/{orgrepo}/issues?state=all")
     }
     data <- if (!is.null(token) && token != "") {
-      gh(endpoint, page = page, .token = token)
+      gh(endpoint, page = page, per_page = 100, .token = token)
     } else {
-      gh(endpoint, page = page)
+      gh(endpoint, page = page, per_page = 100)
     }
 
     if (length(data) == 0) break
@@ -123,7 +132,10 @@ parse_issues_to_tibble <- function(issues) {
     title = map_chr(issues, "title"),
     issue_number = map_int(issues, "number"),
     created_at = map_chr(issues, "created_at"),
-    closed_at = map_chr(issues, "closed_at", .default = NA_character_)
+    closed_at = map_chr(issues, "closed_at", .default = NA_character_),
+    is_pr = map_lgl(issues, \(x) !is.null(x$pull_request)),
+    merged = map_lgl(issues, \(x) !is.null(x$pull_request$merged_at)),
+    state_reason = map_chr(issues, "state_reason", .default = NA_character_)
   ) |>
     mutate(
       start = ymd_hms(created_at),
@@ -132,7 +144,7 @@ parse_issues_to_tibble <- function(issues) {
       end_date = as.Date(end),
       months = as.numeric(end_date - start_date) / 30
     ) |>
-    select(start, end, title, start_date, end_date, months, issue_number)
+    select(all_of(ISSUE_COLUMNS))
 }
 
 load_or_fetch_issues <- function(orgrepo, token = NULL, force_refresh = FALSE, incremental = FALSE) {
@@ -144,38 +156,42 @@ load_or_fetch_issues <- function(orgrepo, token = NULL, force_refresh = FALSE, i
   cache_path <- get_cache_path(orgrepo)
   fs::dir_create("cache")
 
-  if (!force_refresh && !incremental && fs::file_exists(cache_path)) {
+  cached_df <- if (fs::file_exists(cache_path)) readRDS(cache_path) else NULL
+  usable <- !is.null(cached_df) && cache_is_current(cached_df)
+  if (!is.null(cached_df) && !usable) {
+    cli_alert_warning("{cache_path} predates the PR and close-reason columns, fetching everything again")
+  }
+
+  if (usable && !force_refresh && !incremental) {
     cli_alert_info("Loading cached data from {cache_path}")
-    return(readRDS(cache_path))
-  }
-
-  if (incremental && fs::file_exists(cache_path)) {
-    cli_alert_info("Performing incremental update...")
-    cached_df <- readRDS(cache_path)
-    since <- max(cached_df$start, na.rm = TRUE)
-    since_iso <- format(since, "%Y-%m-%dT%H:%M:%SZ")
-    cli_alert_info("Fetching issues updated since {since_iso}")
-
-    new_issues <- fetch_all_issues(orgrepo, token, since = since_iso)
-    if (length(new_issues) > 0) {
-      new_df <- parse_issues_to_tibble(new_issues)
-      df <- cached_df |>
-        filter(!issue_number %in% new_df$issue_number) |>
-        bind_rows(new_df) |>
-        arrange(issue_number)
-      cli_alert_success("Merged {nrow(new_df)} updated issues with {nrow(cached_df)} cached issues")
-    } else {
-      df <- cached_df
-      cli_alert_info("No new updates found")
-    }
+    cached_df
   } else {
-    issues <- fetch_all_issues(orgrepo, token)
-    df <- parse_issues_to_tibble(issues)
-  }
+    df <- if (usable && incremental && !force_refresh) {
+      cli_alert_info("Performing incremental update...")
+      since <- max(cached_df$start, na.rm = TRUE)
+      since_iso <- format(since, "%Y-%m-%dT%H:%M:%SZ")
+      cli_alert_info("Fetching issues updated since {since_iso}")
 
-  saveRDS(df, cache_path)
-  cli_alert_success("Cached data to {cache_path}")
-  df
+      new_issues <- fetch_all_issues(orgrepo, token, since = since_iso)
+      if (length(new_issues) > 0) {
+        new_df <- parse_issues_to_tibble(new_issues)
+        cli_alert_success("Merged {nrow(new_df)} updated issues with {nrow(cached_df)} cached issues")
+        cached_df |>
+          filter(!issue_number %in% new_df$issue_number) |>
+          bind_rows(new_df) |>
+          arrange(issue_number)
+      } else {
+        cli_alert_info("No new updates found")
+        cached_df
+      }
+    } else {
+      parse_issues_to_tibble(fetch_all_issues(orgrepo, token))
+    }
+
+    saveRDS(df, cache_path)
+    cli_alert_success("Cached data to {cache_path}")
+    df
+  }
 }
 
 get_color_scale <- function(use_viridis = FALSE) {
@@ -304,6 +320,151 @@ create_closed_per_day_plot <- function(df, use_viridis = FALSE) {
     theme_classic()
 }
 
+get_discrete_color_scale <- function(use_viridis = FALSE, aesthetics = "color") {
+  if (use_viridis) {
+    scale_color_viridis_d(aesthetics = aesthetics, end = 0.9)
+  } else {
+    scale_color_brewer(palette = "Set1", aesthetics = aesthetics)
+  }
+}
+
+get_ordinal_color_scale <- function(n, use_viridis = FALSE, aesthetics = "color") {
+  if (use_viridis) {
+    scale_color_viridis_d(aesthetics = aesthetics, direction = -1)
+  } else {
+    scale_color_manual(values = rev(rainbow(n, end = 0.8)), aesthetics = aesthetics)
+  }
+}
+
+issues_only <- function(df) {
+  filter(df, !is_pr)
+}
+
+with_end_or_now <- function(df) {
+  mutate(df, end_or_now = if_else(is.na(end), Sys.time(), as.POSIXct(ymd_hms(end))))
+}
+
+weekly_grid <- function(df) {
+  seq(min(df$start), Sys.time(), by = "1 week")
+}
+
+OUTCOMES <- c("PR merged", "PR closed unmerged", "Issue completed",
+              "Issue not planned or duplicate")
+
+create_close_reason_plot <- function(df, use_viridis = FALSE) {
+  df |>
+    filter_closed_issues() |>
+    mutate(outcome = factor(case_when(
+      is_pr & merged ~ OUTCOMES[1],
+      is_pr ~ OUTCOMES[2],
+      state_reason %in% c("not_planned", "duplicate") ~ OUTCOMES[4],
+      TRUE ~ OUTCOMES[3]
+    ), levels = OUTCOMES)) |>
+    arrange(outcome) |>
+    ggplot(aes(x = end_date, y = issue_number, color = outcome, text = title)) +
+    geom_point(size = 1) +
+    get_discrete_color_scale(use_viridis) +
+    guides(color = guide_legend(override.aes = list(size = 3))) +
+    labs(
+      x = "Close date",
+      y = "Issue number",
+      color = NULL,
+      title = "Issue close date vs Issue number, by how it closed"
+    ) +
+    theme_classic()
+}
+
+create_open_by_age_plot <- function(df, use_viridis = FALSE) {
+  issues <- df |>
+    issues_only() |>
+    with_end_or_now() |>
+    mutate(year_opened = factor(year(start)))
+  days <- weekly_grid(issues)
+
+  open <- issues |>
+    group_by(year_opened) |>
+    group_modify(\(cohort, key) tibble(
+      day = as.Date(days),
+      open = rowSums(outer(days, cohort$start, ">=") & outer(days, cohort$end_or_now, "<"))
+    )) |>
+    ungroup()
+
+  ggplot(open, aes(x = day, y = open, fill = year_opened)) +
+    geom_area(stat = "identity", position = position_stack(reverse = TRUE)) +
+    get_ordinal_color_scale(nlevels(issues$year_opened), use_viridis, aesthetics = "fill") +
+    labs(
+      x = "Time",
+      y = "Issues open",
+      fill = "Year opened",
+      title = "Open issues by the year they were opened (PRs excluded)"
+    ) +
+    theme_classic()
+}
+
+create_opened_vs_closed_plot <- function(df, use_viridis = FALSE) {
+  issues <- issues_only(df)
+  days <- seq(min(issues$start_date), Sys.Date(), by = "1 day")
+  opened <- cumsum(tabulate(match(issues$start_date, days), length(days)))
+  closed <- cumsum(tabulate(match(issues$end_date, days), length(days)))
+  counts <- tibble(day = days, opened = opened, closed = closed)
+
+  counts |>
+    pivot_longer(c(opened, closed), names_to = "series", values_to = "issues") |>
+    mutate(series = factor(series, levels = c("opened", "closed"),
+                           labels = c("Opened, ever", "Closed, ever"))) |>
+    ggplot(aes(x = day, y = issues)) +
+    geom_ribbon(data = counts, aes(x = day, ymin = closed, ymax = opened),
+                inherit.aes = FALSE, fill = "grey85") +
+    geom_line(aes(color = series), linewidth = 0.8) +
+    get_discrete_color_scale(use_viridis) +
+    labs(
+      x = "Time",
+      y = "Issues",
+      color = NULL,
+      title = "Issues opened vs closed, cumulative (PRs excluded)",
+      subtitle = "The shaded gap is the open backlog"
+    ) +
+    theme_classic()
+}
+
+create_survival_plot <- function(df, use_viridis = FALSE) {
+  issues <- df |>
+    issues_only() |>
+    with_end_or_now() |>
+    mutate(
+      days = pmax(as.numeric(difftime(end_or_now, start, units = "days")), 1 / 24),
+      closed = !is.na(end),
+      year_opened = year(start)
+    )
+  fit <- survival::survfit(survival::Surv(days, closed) ~ year_opened, data = issues)
+  years <- sub("year_opened=", "", names(fit$strata))
+
+  curves <- tibble(
+    days = fit$time,
+    still_open = fit$surv,
+    year_opened = rep(years, fit$strata)
+  ) |>
+    bind_rows(tibble(days = 1 / 24, still_open = 1, year_opened = years)) |>
+    mutate(year_opened = factor(year_opened, levels = years)) |>
+    arrange(year_opened, days)
+
+  ggplot(curves, aes(x = days, y = still_open, color = year_opened)) +
+    geom_step(linewidth = 0.8) +
+    get_ordinal_color_scale(length(years), use_viridis) +
+    scale_x_log10(
+      breaks = c(1 / 24, 1, 7, 30, 365, 365 * 4),
+      labels = c("1 hour", "1 day", "1 week", "1 month", "1 year", "4 years")
+    ) +
+    scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+    labs(
+      x = "Time since the issue was opened (log scale)",
+      y = "Still open",
+      color = "Year opened",
+      title = "Share of issues still open, by the year they were opened (PRs excluded)"
+    ) +
+    theme_classic()
+}
+
 get_longest_open_issues <- function(df, n = 100) {
   df |>
     arrange(desc(months)) |>
@@ -329,7 +490,11 @@ get_plot_functions <- function() {
     close_date = create_close_date_plot,
     completion_histogram = create_completion_histogram_plot,
     open_issues = create_open_issues_plot,
-    closed_per_day = create_closed_per_day_plot
+    closed_per_day = create_closed_per_day_plot,
+    close_reason = create_close_reason_plot,
+    open_by_age = create_open_by_age_plot,
+    opened_vs_closed = create_opened_vs_closed_plot,
+    survival = create_survival_plot
   )
 }
 

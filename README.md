@@ -29,7 +29,8 @@ install.packages(c(
   "cli",
   "fs",
   "shiny",
-  "plotly"
+  "plotly",
+  "survival"
 ))
 ```
 
@@ -62,7 +63,7 @@ Rscript -e "shiny::runApp()"
 ### Command Line
 
 ```bash
-Rscript burndown_cli.R <org/repo> [options]
+Rscript burndown_cli.R [<org/repo>] [options]
 ```
 
 **Examples:**
@@ -82,6 +83,12 @@ Rscript burndown_cli.R GMOD/jbrowse-components --no-plots
 
 # Use colorblind-friendly viridis palette
 Rscript burndown_cli.R GMOD/jbrowse-components --viridis
+
+# File lifetimes for one folder of a local checkout, no GitHub needed
+Rscript burndown_cli.R --git-repo=~/src/jbrowse-components --git-dir=agent-docs
+
+# Both at once
+Rscript burndown_cli.R GMOD/jbrowse-components --git-repo=~/src/jbrowse-components --git-dir=agent-docs
 ```
 
 **Options:**
@@ -89,6 +96,9 @@ Rscript burndown_cli.R GMOD/jbrowse-components --viridis
 | Option | Description |
 |--------|-------------|
 | `--refresh` | Force refresh of cached data |
+| `--update` | Incremental update: fetch only issues updated since the cache |
+| `--git-repo=PATH` | Also plot file lifetimes from a local git checkout |
+| `--git-dir=DIR` | Folder within `--git-repo` to follow (default: the whole repo) |
 | `--output-dir=DIR` | Directory for output plots (default: `output`) |
 | `--no-plots` | Skip generating plots, just show summary |
 | `--viridis` | Use colorblind-friendly viridis color palette |
@@ -113,19 +123,34 @@ Generate a token at: https://github.com/settings/tokens
 
 ## Caching
 
-The CLI caches fetched data in `cache/<org>_<repo>.rds`. Subsequent runs load from cache unless `--refresh` is passed.
+The CLI caches fetched data in `cache/<org>_<repo>.rds`. Subsequent runs load from cache unless `--refresh` is passed. A cache written before the PR and close-reason columns existed is fetched again in full.
 
 ## Output
 
-The CLI generates 7 plots in both PDF and PNG formats:
+The CLI generates these plots in both PDF and PNG formats:
 
-1. **months_vs_timespan** - Months to complete vs time span covered
-2. **issues_timeline** - Issues completed over time
-3. **completion_time** - Close date vs months taken
-4. **close_date** - Close date vs issue number
-5. **completion_histogram** - Distribution of time to complete
-6. **open_issues** - Total issues open over time
-7. **closed_per_day** - Issues closed per day distribution
+- **months_vs_timespan** - Months to complete vs time span covered
+- **issues_timeline** - Issues completed over time
+- **completion_time** - Close date vs months taken
+- **close_date** - Close date vs issue number
+- **completion_histogram** - Distribution of time to complete
+- **open_issues** - Total issues open over time
+- **closed_per_day** - Issues closed per day distribution
+- **close_reason** - The close_date chart colored by outcome: PR merged, PR closed unmerged, issue completed, issue not planned or duplicate. Shows whether a vertical stripe was real fixes or a stale-issue sweep
+- **open_by_age** - Open issues stacked by the year they were opened, PRs excluded
+- **opened_vs_closed** - Cumulative issues opened and closed; the gap between them is the backlog
+- **survival** - Kaplan-Meier curves of the share of issues still open, by year opened
+
+With `--git-repo`, two more plots follow every file ever written to `--git-dir`. They need only a local checkout:
+
+- **file_lifetimes** - When each file was written against when it was deleted, the close_date chart for files. Files still in the tree sit in a column on the right
+- **files_alive** - Files in the folder over time, stacked by the subfolder each was written in
+
+## Tests
+
+```bash
+Rscript -e 'testthat::test_dir("tests/testthat")'
+```
 
 ## Deploy to shinyapps.io
 
