@@ -54,6 +54,9 @@ Run the interactive web app:
 shiny::runApp()
 ```
 
+The app can show issues, pull requests or both, and can leave out bot
+accounts such as dependabot.
+
 Or from the command line:
 
 ```bash
@@ -123,7 +126,7 @@ Generate a token at: https://github.com/settings/tokens
 
 ## Caching
 
-The CLI caches fetched data in `cache/<org>_<repo>.rds`. Subsequent runs load from cache unless `--refresh` is passed. A cache written before the PR and close-reason columns existed is fetched again in full.
+The CLI caches fetched data in `cache/<org>_<repo>.rds`. Subsequent runs load from cache unless `--refresh` is passed. A cache written before the PR, close-reason and author columns existed is fetched again in full.
 
 ## Output
 
@@ -140,6 +143,9 @@ The CLI generates these plots in both PDF and PNG formats:
 - **open_by_age** - Open issues stacked by the year they were opened, PRs excluded
 - **opened_vs_closed** - Cumulative issues opened and closed; the gap between them is the backlog
 - **survival** - Kaplan-Meier curves of the share of issues still open, by year opened
+- **monthly_flow** - Issues and PRs opened (up) and closed (down) each month
+- **punchcard** - Weekday and hour (UTC) that issues and PRs get opened
+- **authors** - The 15 people (and bots) who open the most issues and PRs
 
 With `--git-repo`, two more plots follow every file ever written to `--git-dir`. They need only a local checkout:
 

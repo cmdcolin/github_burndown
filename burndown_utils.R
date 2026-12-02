@@ -6,6 +6,7 @@ library(cli)
 
 PLOT_WIDTH <- 8
 PLOT_HEIGHT <- 4
+PLOT_SCALE <- 2
 
 ORGREPO_PATTERN <- "^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$"
 
@@ -60,7 +61,9 @@ empty_issues_tibble <- function() {
     issue_number = integer(),
     is_pr = logical(),
     merged = logical(),
-    state_reason = character()
+    state_reason = character(),
+    author = character(),
+    bot = logical()
   )
 }
 
@@ -135,7 +138,9 @@ parse_issues_to_tibble <- function(issues) {
     closed_at = map_chr(issues, "closed_at", .default = NA_character_),
     is_pr = map_lgl(issues, \(x) !is.null(x$pull_request)),
     merged = map_lgl(issues, \(x) !is.null(x$pull_request$merged_at)),
-    state_reason = map_chr(issues, "state_reason", .default = NA_character_)
+    state_reason = map_chr(issues, "state_reason", .default = NA_character_),
+    author = map_chr(issues, \(x) x$user$login %||% "ghost"),
+    bot = map_lgl(issues, \(x) identical(x$user$type, "Bot"))
   ) |>
     mutate(
       start = ymd_hms(created_at),
@@ -470,10 +475,88 @@ create_survival_plot <- function(df, use_viridis = FALSE) {
     theme_classic()
 }
 
+with_kind <- function(df) {
+  mutate(df, kind = if_else(is_pr, "Pull request", "Issue"))
+}
+
+create_monthly_flow_plot <- function(df, use_viridis = FALSE) {
+  items <- with_kind(df)
+  bind_rows(
+    transmute(items, month = floor_date(start_date, "month"), kind, direction = "opened", n = 1),
+    items |>
+      filter_closed_issues() |>
+      transmute(month = floor_date(end_date, "month"), kind, direction = "closed", n = -1)
+  ) |>
+    count(month, kind, direction, wt = n, name = "n") |>
+    ggplot(aes(
+      x = month, y = n, fill = kind,
+      text = glue("{abs(n)} {kind} {direction} in {format(month, '%B %Y')}")
+    )) +
+    geom_hline(yintercept = 0, color = "grey60") +
+    geom_col() +
+    get_discrete_color_scale(use_viridis, aesthetics = "fill") +
+    labs(
+      x = "Month",
+      y = "Closed (down) and opened (up)",
+      fill = NULL,
+      title = "Issues and PRs opened and closed per month"
+    ) +
+    theme_classic()
+}
+
+WEEKDAYS <- c("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+create_punchcard_plot <- function(df, use_viridis = FALSE) {
+  df |>
+    mutate(
+      weekday = factor(wday(start, week_start = 1), levels = 7:1, labels = rev(WEEKDAYS)),
+      hour = hour(start)
+    ) |>
+    count(weekday, hour) |>
+    ggplot(aes(x = hour, y = weekday, size = n, text = glue("{n} opened on {weekday} at {hour}:00 UTC"))) +
+    geom_point(color = "#2370cd") +
+    scale_size_area(max_size = 10, guide = "none") +
+    scale_x_continuous(breaks = seq(0, 21, 3)) +
+    labs(
+      x = "Hour of day (UTC)",
+      y = NULL,
+      title = "When issues and PRs get opened"
+    ) +
+    theme_classic()
+}
+
+create_authors_plot <- function(df, use_viridis = FALSE, top_n = 15) {
+  items <- with_kind(df)
+  top <- items |>
+    count(author, sort = TRUE) |>
+    slice_head(n = top_n) |>
+    pull(author)
+
+  items |>
+    filter(author %in% top) |>
+    count(author, kind) |>
+    mutate(author = factor(author, levels = rev(top))) |>
+    ggplot(aes(x = n, y = author, fill = kind, text = glue("{n} {kind} by {author}"))) +
+    geom_col() +
+    get_discrete_color_scale(use_viridis, aesthetics = "fill") +
+    labs(
+      x = "Issues and PRs opened",
+      y = NULL,
+      fill = NULL,
+      title = "Top authors"
+    ) +
+    theme_classic()
+}
+
 get_longest_open_issues <- function(df, n = 100) {
   df |>
+    with_end_or_now() |>
+    mutate(
+      open = is.na(end),
+      months = as.numeric(difftime(end_or_now, start, units = "days")) / 30
+    ) |>
     arrange(desc(months)) |>
-    select(issue_number, title, months) |>
+    select(issue_number, title, open, months) |>
     slice_head(n = n)
 }
 
@@ -499,7 +582,10 @@ get_plot_functions <- function() {
     close_reason = create_close_reason_plot,
     open_by_age = create_open_by_age_plot,
     opened_vs_closed = create_opened_vs_closed_plot,
-    survival = create_survival_plot
+    survival = create_survival_plot,
+    monthly_flow = create_monthly_flow_plot,
+    punchcard = create_punchcard_plot,
+    authors = create_authors_plot
   )
 }
 

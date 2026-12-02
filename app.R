@@ -36,6 +36,14 @@ ui <- fluidPage(
     "Use colorblind-friendly viridis palette",
     FALSE
   ),
+  checkboxGroupInput(
+    "kinds",
+    "Show",
+    choices = c("Issues" = "Issue", "Pull requests" = "Pull request"),
+    selected = c("Issue", "Pull request"),
+    inline = TRUE
+  ),
+  checkboxInput("include_bots", "Include bots (dependabot etc.)", TRUE),
   submitButton(text = "Submit"),
   fluidRow(
     column(
@@ -53,13 +61,16 @@ ui <- fluidPage(
         make_plot_tab("open_by_age", note = NULL),
         make_plot_tab("opened_vs_closed", note = NULL),
         make_plot_tab("survival", note = NULL),
+        make_plot_tab("monthly_flow", note = NULL),
+        make_plot_tab("punchcard", note = NULL),
+        make_plot_tab("authors", note = NULL),
         tabPanel("Longest open issues", dataTableOutput("table"))
       )
     )
   )
 )
 
-server <- function(input, output) {
+server <- function(input, output, session) {
   validated_orgrepo <- reactive({
     validation <- validate_orgrepo(input$orgrepo)
     validate(need(validation$valid, validation$error))
@@ -72,32 +83,30 @@ server <- function(input, output) {
     load_or_fetch_issues(orgrepo, token)
   })
 
-  plots <- reactiveValues()
+  shown_data <- reactive({
+    df <- fetch_data() |>
+      with_kind() |>
+      filter(kind %in% input$kinds, input$include_bots | !bot)
+    validate(need(nrow(df) > 0, "Nothing to show for this selection"))
+    df
+  })
 
-  plot_configs <- get_plot_functions()
+  iwalk(get_plot_functions(), \(create_fn, name) {
+    plot <- reactive(create_fn(shown_data(), use_viridis = input$use_viridis))
 
-  iwalk(plot_configs, \(create_fn, name) {
-    output[[paste0("plot_", name)]] <- renderPlotly({
-      df <- fetch_data()
-      plots[[name]] <- create_fn(df, use_viridis = input$use_viridis)
-      ggplotly(plots[[name]], width = 1000, height = 600)
+    output[[paste0("plot_", name)]] <- renderPlotly(ggplotly(plot(), width = 1000, height = 600))
+
+    walk(c("pdf", "png"), \(fmt) {
+      output[[paste0(fmt, "_", name)]] <- downloadHandler(
+        filename = \() glue("{name}.{fmt}"),
+        content = \(file) ggsave(file, plot = plot(), device = fmt,
+                                 width = PLOT_WIDTH, height = PLOT_HEIGHT, scale = PLOT_SCALE)
+      )
     })
-
-    output[[paste0("pdf_", name)]] <- downloadHandler(
-      filename = \() glue("{name}.pdf"),
-      content = \(file) ggsave(file, plot = plots[[name]], device = "pdf",
-                               width = PLOT_WIDTH, height = PLOT_HEIGHT, scale = PLOT_SCALE)
-    )
-
-    output[[paste0("png_", name)]] <- downloadHandler(
-      filename = \() glue("{name}.png"),
-      content = \(file) ggsave(file, plot = plots[[name]], device = "png",
-                               width = PLOT_WIDTH, height = PLOT_HEIGHT, scale = PLOT_SCALE)
-    )
   })
 
   output$table <- renderDataTable({
-    fetch_data() |>
+    shown_data() |>
       get_longest_open_issues(100) |>
       mutate(months = round(months, 2))
   })

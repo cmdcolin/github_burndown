@@ -21,8 +21,9 @@ print_summary <- function(df) {
   cli_h2("Top 10 Longest Open Issues")
   top <- get_longest_open_issues(df, 10)
 
-  pwalk(top, \(issue_number, title, months) {
-    cli_alert("#{issue_number}: {round(months, 1)} months - {str_trunc(title, 60)}")
+  pwalk(top, \(issue_number, title, open, months) {
+    status <- if (open) " (still open)" else ""
+    cli_alert("#{issue_number}: {round(months, 1)} months{status} - {str_trunc(title, 60)}")
   })
 }
 
