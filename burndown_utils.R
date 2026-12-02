@@ -437,12 +437,17 @@ create_survival_plot <- function(df, use_viridis = FALSE) {
       year_opened = year(start)
     )
   fit <- survival::survfit(survival::Surv(days, closed) ~ year_opened, data = issues)
-  years <- sub("year_opened=", "", names(fit$strata))
+  strata <- if (is.null(fit$strata)) {
+    setNames(length(fit$time), unique(issues$year_opened))
+  } else {
+    setNames(fit$strata, sub("year_opened=", "", names(fit$strata)))
+  }
+  years <- names(strata)
 
   curves <- tibble(
     days = fit$time,
     still_open = fit$surv,
-    year_opened = rep(years, fit$strata)
+    year_opened = rep(years, strata)
   ) |>
     bind_rows(tibble(days = 1 / 24, still_open = 1, year_opened = years)) |>
     mutate(year_opened = factor(year_opened, levels = years)) |>
